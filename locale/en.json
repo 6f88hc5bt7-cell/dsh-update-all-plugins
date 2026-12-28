@@ -1,0 +1,6 @@
+{
+    "meta": {
+          "title": "One-click plugin updates",
+          "description": "Adds a One-click update tab to the Plugins page that checks every installed third-party plugin for newer versions compatible with this DSH and updates them one by one. Also registers the update_all_plugins agent tool and the /update-all-plugins command. Only registry-installed, removable, non-official plugins are considered; local path links, git-pinned copies, shipped bundles and DSH itself are left alone."
+    }
+}
