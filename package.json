@@ -1,13 +1,13 @@
 {
   "name": "dsh-update-all-plugins",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "description": "One-click update for every installed third-party DSH plugin, with a Plugins-page tab, an agent tool and a slash command.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/dsh-update-all-plugins/dsh-update-all-plugins.git"
+    "url": "https://github.com/pla552/dsh-update-all-plugins.git"
   },
   "engines": {
     "dsh": "^0.4.0-rc.1"

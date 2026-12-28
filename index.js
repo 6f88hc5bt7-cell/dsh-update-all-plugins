@@ -177,11 +177,22 @@ async function runUpdates(manager, check, onProgress, signal) {
       const succeeded = outcome?.step === 'install' && !failedChange(change)
       if (succeeded) {
         result.status = 'updated'
+        result.restartRequired = change?.application === 'restart-required'
+        if (change?.restartReason !== undefined) result.restartReason = change.restartReason
       } else {
         result.status = 'failed'
         const failure = summarizeError(change?.error)
-        result.reason = failure?.diagnostic ?? failure?.code
+        result.reason = failure?.code
+          ?? change?.packageResult?.kind
           ?? (outcome?.restore !== undefined && failedChange(outcome.restore) ? 'restore-failed' : 'update-failed')
+        result.failureKind = change?.packageResult?.kind
+        if (Array.isArray(change?.pendingBuilds) && change.pendingBuilds.length > 0) {
+          result.pendingBuilds = change.pendingBuilds.filter(name => typeof name === 'string').slice(0, 20)
+        }
+        if (outcome?.restore !== undefined && failedChange(outcome.restore)) {
+          result.restoreFailed = true
+          result.restoreError = summarizeError(outcome.restore.error)?.code ?? outcome.restore.packageResult?.kind ?? 'restore-failed'
+        }
       }
     } catch (error) {
       result.status = 'failed'
@@ -202,7 +213,7 @@ async function runUpdates(manager, check, onProgress, signal) {
 function formatSummary(value) {
   if (value === null || typeof value !== 'object') return ''
   if (Array.isArray(value.results)) {
-    const lines = value.results.map(result => `${result.name}: ${result.from} -> ${result.to} — ${result.status}${result.reason === undefined ? '' : ` (${result.reason})`}`)
+    const lines = value.results.map(result => `${result.name}: ${result.from} -> ${result.to} — ${result.status}${result.restartRequired ? ' (restart required)' : ''}${result.reason === undefined ? '' : ` (${result.reason})`}${Array.isArray(result.pendingBuilds) ? ` (build approval: ${result.pendingBuilds.join(', ')})` : ''}${result.restoreFailed ? ` (restore failed: ${result.restoreError})` : ''}`)
     return `Updated ${value.updated ?? 0} of ${value.total} package(s).${value.failed > 0 ? ` ${value.failed} failed.` : ''}${value.cancelled > 0 ? ` ${value.cancelled} cancelled.` : ''}${lines.length === 0 ? '' : `\n${lines.join('\n')}`}`
   }
   if (Array.isArray(value.entries)) {
@@ -251,14 +262,26 @@ export function apply(ctx) {
   }
 
   /** Run updates under the busy lock, publishing progress snapshots. */
-  async function runUpdate(manager, check, signal) {
+  async function runUpdate(manager, check, signal, language = 'en') {
     publish({ phase: 'updating', total: 0, done: 0, results: [] })
     try {
       const result = await runUpdates(manager, check, (progress) => {
         publish({ phase: 'updating', ...progress })
       }, signal)
-      publish({ phase: 'done', ...result })
-      return result
+      let finalCheck = check
+      let checkRefreshError
+      try {
+        finalCheck = await checkForUpdates(manager, language)
+      } catch (error) {
+        checkRefreshError = messageOf(error)
+      }
+      const completed = {
+        ...result,
+        check: finalCheck,
+        ...(checkRefreshError === undefined ? {} : { checkRefreshError }),
+      }
+      publish({ phase: 'done', ...completed })
+      return completed
     } catch (error) {
       publish({ phase: 'failed', reason: messageOf(error) })
       throw error
@@ -273,6 +296,34 @@ export function apply(ctx) {
   }
 
   const manager = () => ctx.get('pluginManager')
+
+  /**
+   * Ask for the same one-call dangerous-operation approval used by DSH tools.
+   * The plugin manager runs outside workspace file confinement and package
+   * installation can execute package scripts, so a restricted session must
+   * not be allowed to update silently.
+   */
+  async function authorizeUpdate(scope, exec) {
+    const session = exec.agent?.session
+    const policy = scope.sandboxPolicy.resolve(session === undefined ? {} : { session })
+    if (policy.mode === 'danger-full-access') return
+    const approver = scope.get('approval')
+    if (approver === undefined || exec.agent === undefined) {
+      throw new Error('Updating plugins requires danger-full-access or an available approval channel.')
+    }
+    const justification = 'Update every eligible third-party plugin in the current DSH profile. This may execute package install scripts and reload or restart plugins.'
+    const outcome = await approver.request({
+      agent: exec.agent,
+      toolName: 'update_all_plugins',
+      callId: exec.callId,
+      reason: `escalate sandbox to danger-full-access: ${justification}`,
+      signal: exec.signal,
+    })
+    if (outcome !== 'allowed-once') {
+      exec.signal.throwIfAborted()
+      throw new Error(`Plugin update was not approved (${outcome}); no update was started.`)
+    }
+  }
 
   // The exact route is authenticated by Connection's /api bridge and only
   // answers the owner. It serves the shared operations to the Plugins-page tab.
@@ -299,11 +350,12 @@ export function apply(ctx) {
             return Response.json({ ok: true, check })
           }
           if (action === 'update') {
-            const check = body.check
-            if (check === null || typeof check !== 'object' || !Array.isArray(check.entries)) {
-              return Response.json({ ok: false, error: 'invalid-check' }, { status: 400 })
-            }
-            const task = exclusive(() => runUpdate(pm, check))
+            // Never trust a client-supplied check/version list. Recheck under the
+            // same exclusive lock, then update only the fresh compatible targets.
+            const task = exclusive(async () => {
+              const check = await runCheck(pm, language)
+              return runUpdate(pm, check, undefined, language)
+            })
             if (task === undefined) {
               return Response.json({ ok: false, error: 'already-running' }, { status: 409 })
             }
@@ -320,10 +372,10 @@ export function apply(ctx) {
   })
 
   // The agent tool calls the same operations, so the model and the page agree.
-  ctx.inject(['tools'], (scope) => {
+  ctx.inject(['tools', 'sandboxPolicy'], (scope) => {
     scope.effect(() => scope.tools.register({
       name: 'update_all_plugins',
-      description: 'Check every installed third-party DSH plugin for newer compatible versions, or update them all. This changes the current profile and may restart or reload plugins. Only registry-installed, removable, non-official bundles are considered; DSH itself, shipped bundles, local path links and git-pinned copies are never touched. Use action "check" to list available updates without changing anything, or "update" to install each available update in turn. The result reports each package with its old and new version and whether it succeeded.',
+      description: 'Check every installed third-party DSH plugin for newer compatible versions, or update them all. Updating changes the current profile and may restart or reload plugins, so it requires danger-full-access permission or approval for this call. Only registry-installed, removable, non-official bundles are considered; DSH itself, shipped bundles, local path links and git-pinned copies are never touched. Use action "check" to list available updates without changing anything, or "update" to install each available update in turn. The result reports each package with its old and new version and whether it succeeded.',
       parameters: {
         type: 'object',
         properties: {
@@ -356,6 +408,8 @@ export function apply(ctx) {
         }
         if (args?.action === 'update') {
           const task = exclusive(async () => {
+            await authorizeUpdate(scope, exec)
+            exec.signal.throwIfAborted()
             const check = await runCheck(pm, 'en', exec?.signal)
             return runUpdate(pm, check, exec?.signal)
           })

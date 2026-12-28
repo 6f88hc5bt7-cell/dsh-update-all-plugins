@@ -35,6 +35,17 @@ window.__ModuleLoader__.load({
         statusUpdated: 'Updated',
         statusCancelled: 'Cancelled',
         statusError: 'Update failed',
+        restartRequired: 'Restart required to apply this update.',
+        failureBuildBlocked: 'Install scripts need approval. Review and approve them in the Plugins page, then retry this plugin.',
+        failureIncompatible: 'The target version is not compatible with this DSH.',
+        failureNetwork: 'The package registry could not be reached.',
+        failureRestore: 'The update and restoration both failed. Check the plugin manager before retrying.',
+        buildApprovalNext: 'Approve the requested install scripts in the Plugins page, then run Update all again. This can include all remaining eligible plugins.',
+        noPackagesSummary: 'No eligible third-party registry plugins were found.',
+        noCompatibleSummary: 'No compatible updates are available.',
+        checkIssues: '{failed} check(s) failed; {blocked} plugin(s) have no compatible release.',
+        checkedCount: 'Checked {count} installed plugin(s).',
+        refreshAfterUpdateFailed: 'Updates finished, but the final version check failed. Check again to verify the installed versions.',
         summary: 'Updated {updated} of {total}.',
         summaryFailed: 'Updated {updated} of {total}; {failed} failed.',
         summaryCancelled: 'Updated {updated} of {total}; {cancelled} cancelled.',
@@ -73,6 +84,17 @@ window.__ModuleLoader__.load({
         statusUpdated: '已更新',
         statusCancelled: '已取消',
         statusError: '更新失败',
+        restartRequired: '需要重启才能应用此更新。',
+        failureBuildBlocked: '安装脚本需要授权。请在插件页查看并批准后，再运行「全部更新」。',
+        failureIncompatible: '目标版本与当前 DSH 不兼容。',
+        failureNetwork: '无法访问插件仓库。',
+        failureRestore: '更新和恢复旧版本都失败了。请先检查插件管理器状态，再重试。',
+        buildApprovalNext: '请在插件页批准所需的安装脚本，再运行「全部更新」；这会继续处理其余符合条件的插件。',
+        noPackagesSummary: '没有找到可检查的第三方仓库插件。',
+        noCompatibleSummary: '没有兼容当前 DSH 的可用更新。',
+        checkIssues: '{failed} 个检查失败；{blocked} 个插件没有兼容的新版本。',
+        checkedCount: '已检查 {count} 个已安装插件。',
+        refreshAfterUpdateFailed: '更新已结束，但最终版本检查失败。请重新检查以确认已安装版本。',
         summary: '已更新 {updated} 个，共 {total} 个。',
         summaryFailed: '已更新 {updated} 个，共 {total} 个；{failed} 个失败。',
         summaryCancelled: '已更新 {updated} 个，共 {total} 个；{cancelled} 个取消。',
@@ -111,6 +133,17 @@ window.__ModuleLoader__.load({
         statusUpdated: '更新済み',
         statusCancelled: 'キャンセル済み',
         statusError: '更新に失敗しました',
+        restartRequired: '適用するには再起動が必要です。',
+        failureBuildBlocked: 'インストールスクリプトの承認が必要です。Plugins ページで確認・承認してから、Update all を再実行してください。',
+        failureIncompatible: '対象バージョンはこの DSH と互換性がありません。',
+        failureNetwork: 'パッケージレジストリに接続できませんでした。',
+        failureRestore: '更新と旧バージョンへの復元の両方に失敗しました。再試行前にプラグインマネージャーを確認してください。',
+        buildApprovalNext: 'Plugins ページで必要なインストールスクリプトを承認し、Update all を再実行してください。残りの対象プラグインも更新されます。',
+        noPackagesSummary: '対象となるサードパーティ製レジストリプラグインが見つかりません。',
+        noCompatibleSummary: 'この DSH と互換性のある更新はありません。',
+        checkIssues: '{failed} 件の確認に失敗し、{blocked} 件に互換性のある新バージョンがありません。',
+        checkedCount: 'インストール済みプラグインを {count} 件確認しました。',
+        refreshAfterUpdateFailed: '更新は完了しましたが、最終バージョン確認に失敗しました。再確認してインストール済みのバージョンを確認してください。',
         summary: '{total} 件中 {updated} 件を更新しました。',
         summaryFailed: '{total} 件中 {updated} 件を更新、{failed} 件が失敗しました。',
         summaryCancelled: '{total} 件中 {updated} 件を更新、{cancelled} 件がキャンセルされました。',
@@ -280,6 +313,7 @@ window.__ModuleLoader__.load({
       const [dismissedFailure, setDismissedFailure] = useState(null)
       const alive = useRef(true)
       const pollTimer = useRef(null)
+      const pollInFlight = useRef(false)
 
       const language = useCallback(() => {
         try {
@@ -299,21 +333,34 @@ window.__ModuleLoader__.load({
       const applyState = useCallback((next) => {
         if (!alive.current || next === null || typeof next !== 'object') return
         setState(next)
-        if (next.phase === 'checked' && next.check !== null && typeof next.check === 'object') setCheck(next.check)
+        if (next.check !== null && typeof next.check === 'object' && Array.isArray(next.check.entries)) setCheck(next.check)
+        else if (next.phase === 'checked' && next.check !== null && typeof next.check === 'object') setCheck(next.check)
         if (next.phase === 'checking' || next.phase === 'updating') setBusy(true)
         else if (next.phase === 'done' || next.phase === 'failed' || next.phase === 'checked') setBusy(false)
       }, [])
 
       const poll = useCallback(async function pollOnce() {
         if (!alive.current) return
+        if (pollInFlight.current) return
+        pollInFlight.current = true
+        pollTimer.current = null
         try {
           const body = await requestState(ROUTE, { method: 'GET' })
           applyState(body.state)
           if (alive.current && body.state !== null && (body.state.phase === 'updating' || body.state.phase === 'checking')) {
             pollTimer.current = setTimeout(() => { void pollOnce() }, 700)
+          } else if (alive.current) {
+            // Agent-tool and slash-command runs can start after this tab mounts.
+            // A low-frequency watcher discovers them without a noisy idle poll.
+            pollTimer.current = setTimeout(() => { void pollOnce() }, 2500)
           }
         } catch (reason) {
-          if (alive.current) setError(String(reason?.message ?? reason))
+          if (alive.current) {
+            setError(String(reason?.message ?? reason))
+            pollTimer.current = setTimeout(() => { void pollOnce() }, 5000)
+          }
+        } finally {
+          pollInFlight.current = false
         }
       }, [applyState])
 
@@ -347,6 +394,7 @@ window.__ModuleLoader__.load({
 
       const onCheck = useCallback(async () => {
         if (busy) return
+        stopPolling()
         setError(null)
         setDismissedFailure(null)
         setBusy(true)
@@ -369,10 +417,11 @@ window.__ModuleLoader__.load({
           setError(message)
           setState({ phase: 'failed', reason: message })
         }
-      }, [busy, poll, language])
+      }, [busy, poll, language, stopPolling])
 
       const onUpdateAll = useCallback(async () => {
         if (busy || check === null) return
+        stopPolling()
         setError(null)
         setDismissedFailure(null)
         setBusy(true)
@@ -380,7 +429,9 @@ window.__ModuleLoader__.load({
         try {
           await requestState(ROUTE, {
             method: 'POST',
-            body: JSON.stringify({ action: 'update', check }),
+            // Host re-checks under its exclusive lock; do not trust a stale or
+            // client-edited version list as an update target.
+            body: JSON.stringify({ action: 'update' }),
           })
           void poll()
         } catch (reason) {
@@ -390,7 +441,7 @@ window.__ModuleLoader__.load({
           setError(message)
           setState({ phase: 'failed', reason: message })
         }
-      }, [busy, check, poll])
+      }, [busy, check, poll, stopPolling])
 
       const entries = useMemo(() => Array.isArray(check?.entries) ? check.entries : [], [check])
       const results = useMemo(() => Array.isArray(state?.results) ? state.results : [], [state])
@@ -399,12 +450,22 @@ window.__ModuleLoader__.load({
       const isUpdating = state.phase === 'updating'
       const hasCheck = check !== null
       const checkedAt = formatTime(check?.checkedAt)
-      const alertText = error ?? (state.phase === 'failed' && state.reason !== dismissedFailure && typeof state.reason === 'string' ? state.reason : null)
+      const alertText = error
+        ?? (state.phase === 'failed' && state.reason !== dismissedFailure && typeof state.reason === 'string' ? state.reason : null)
+        ?? (state.phase === 'done' && typeof state.checkRefreshError === 'string' ? t('refreshAfterUpdateFailed') : null)
 
       const dismissAlert = useCallback(() => {
         setError(null)
         if (state.phase === 'failed') setDismissedFailure(state.reason ?? null)
       }, [state.phase, state.reason])
+
+      const resultReasonText = useCallback((result) => {
+        if (result.restoreFailed) return t('failureRestore')
+        if (result.failureKind === 'build-blocked') return t('failureBuildBlocked')
+        if (result.reason === 'incompatible-version') return t('failureIncompatible')
+        if (result.failureKind === 'network' || result.failureKind === 'timeout') return t('failureNetwork')
+        return typeof result.reason === 'string' && result.reason !== '' ? result.reason : undefined
+      }, [t])
 
       const progress = useMemo(() => {
         if (state.phase === 'checking') {
@@ -428,6 +489,16 @@ window.__ModuleLoader__.load({
       }, [state, t])
 
       const summaryLine = useMemo(() => {
+        if (state.phase === 'checked' && check !== null) {
+          const entries = Array.isArray(check.entries) ? check.entries : []
+          if (entries.length === 0) return t('noPackagesSummary')
+          const failed = entries.filter(entry => entry.status === 'failed').length
+          const blocked = entries.filter(entry => entry.status === 'blocked').length
+          if (failed > 0 || blocked > 0) return t('checkIssues', { failed: String(failed), blocked: String(blocked) })
+          if (check.available === 0 && entries.every(entry => entry.status === 'latest')) return t('allLatest')
+          if (check.available === 0) return t('noCompatibleSummary')
+          return t('checkedCount', { count: String(entries.length) })
+        }
         if (state.phase !== 'done') return undefined
         const failed = state.failed ?? 0
         const cancelled = state.cancelled ?? 0
@@ -440,8 +511,20 @@ window.__ModuleLoader__.load({
         return t('summary', { updated: String(state.updated ?? 0), total: String(state.total ?? 0) })
       }, [state, t])
 
+      const checkHeading = useMemo(() => {
+        if (!hasCheck) return t('firstRun')
+        const checkedEntries = Array.isArray(check.entries) ? check.entries : []
+        if (checkedEntries.length === 0) return t('noPackagesSummary')
+        const failed = checkedEntries.filter(entry => entry.status === 'failed').length
+        const blocked = checkedEntries.filter(entry => entry.status === 'blocked').length
+        if (failed > 0 || blocked > 0) return t('checkIssues', { failed: String(failed), blocked: String(blocked) })
+        if (availableCount > 0) return t('available', { count: String(availableCount) })
+        if (checkedEntries.every(entry => entry.status === 'latest')) return t('allLatest')
+        return t('noCompatibleSummary')
+      }, [hasCheck, check, availableCount, t])
+
       const emptyCheckText = hasCheck
-        ? t('none')
+        ? (check?.entries?.length === 0 ? t('none') : t('noUpdates'))
         : isChecking
           ? t('checking')
           : state.phase === 'done' || state.phase === 'updating'
@@ -501,7 +584,9 @@ window.__ModuleLoader__.load({
               h('div', { className: 'uap-row-main' },
                 h('span', { className: 'uap-row-title' }, result.title || result.name),
                 h('span', { className: 'uap-row-sub' }, result.name),
-                typeof result.reason === 'string' && result.reason !== '' && h('span', { className: 'uap-reason' }, `${t('reason')}: ${result.reason}`),
+                result.restartRequired && h('span', { className: 'uap-row-sub' }, t('restartRequired')),
+                resultReasonText(result) !== undefined && h('span', { className: 'uap-reason' }, `${t('reason')}: ${resultReasonText(result)}`),
+                Array.isArray(result.pendingBuilds) && result.pendingBuilds.length > 0 && h('span', { className: 'uap-row-sub' }, result.pendingBuilds.join(', ')),
               ),
               h('span', { className: 'uap-row-versions' }, `${result.from ?? ''} → ${result.to ?? ''}`),
               h('span', { className: 'uap-tag', 'data-tone': resultTagTone(result) }, resultStatusText(result, t)),
@@ -513,7 +598,7 @@ window.__ModuleLoader__.load({
             ? h(React.Fragment, null,
                 h('div', { className: 'uap-summary' },
                   h('h3', { className: 'uap-summary-title' },
-                    hasCheck && availableCount > 0 ? t('available', { count: String(availableCount) }) : t('allLatest'),
+                    checkHeading,
                   ),
                   checkedAt !== '' && h('p', { className: 'uap-summary-note' }, t('checkedAt', { time: checkedAt })),
                 ),

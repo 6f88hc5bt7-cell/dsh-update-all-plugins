@@ -34,6 +34,12 @@ dsh plugin add <本仓库绝对路径>
 
 DSH 本身、官方内置插件、本地路径链接和 Git 副本不会被改动。单个插件更新失败不会中断其余插件。
 
+### 安全边界
+
+- 浏览器提交的版本清单不会被信任：Host 在互斥锁内重新向仓库检查，只安装刚刚确认的兼容版本。
+- Agent 触发的 `update` 动作需要 DSH `danger-full-access` 权限或本次调用的批准；插件安装脚本可能还需要单独批准。
+- 更新会改变当前 profile，可能重载或重启插件；页面会显示进度，并在结束后保留结果。
+
 ### 本项目结构
 
 | 文件 | 说明 |
@@ -69,6 +75,12 @@ Then refresh the Web UI and open **Plugins → One-click update**.
 ### Scope
 
 Only profile dependencies installed from a registry under their own name that are removable, non-official, and have a compatible, non-deprecated, non-prerelease newer version are updated. DSH itself, shipped bundles, local path links, and git-pinned copies are never touched. A failed package does not stop the remaining ones.
+
+### Safety
+
+- The browser never picks package versions: the Host rechecks the registry inside its exclusive update operation and only installs freshly confirmed compatible versions.
+- Agent-triggered `update` requires DSH `danger-full-access` or per-call approval. Package install scripts may need their own approval.
+- Updates change the current profile and may reload or restart plugins; the page shows progress and keeps the result when the run finishes.
 
 ### License
 
