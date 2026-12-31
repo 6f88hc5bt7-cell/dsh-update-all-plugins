@@ -14,6 +14,10 @@
 
 三个入口共用同一套 Host 实现，结果与规则一致。
 
+### 兼容性
+
+适配 DSH `0.4.0-rc.2`（`engines.dsh` 为 `^0.4.0-rc.2`）。已在运行中的 DSH `0.4.0-rc.2` 上验证 Host 工具与 Web 页签能正常加载。
+
 ### 安装
 
 在 DeepSeek Harness 的 **插件 → 添加插件** 中选择本仓库目录，或用插件管理器以本地路径安装：
@@ -61,6 +65,10 @@ One-click updates for every installed third-party DeepSeek Harness plugin.
 - **Slash command**: `/update-all-plugins` checks; `/update-all-plugins update` updates.
 
 All three callers share one Host implementation.
+
+### Compatibility
+
+Adapted for DSH `0.4.0-rc.2` (`engines.dsh` is `^0.4.0-rc.2`). Verified to load on a running DSH `0.4.0-rc.2` for both the Host tool and the Web tab.
 
 ### Install
 

@@ -36,7 +36,7 @@ window.__ModuleLoader__.load({
         statusCancelled: 'Cancelled',
         statusError: 'Update failed',
         restartRequired: 'Restart required to apply this update.',
-        failureBuildBlocked: 'Install scripts need approval. Review and approve them in the Plugins page, then retry this plugin.',
+        failureBuildBlocked: 'Install scripts need approval. Review and approve them in the Plugins page.',
         failureIncompatible: 'The target version is not compatible with this DSH.',
         failureNetwork: 'The package registry could not be reached.',
         failureRestore: 'The update and restoration both failed. Check the plugin manager before retrying.',
@@ -85,7 +85,7 @@ window.__ModuleLoader__.load({
         statusCancelled: '已取消',
         statusError: '更新失败',
         restartRequired: '需要重启才能应用此更新。',
-        failureBuildBlocked: '安装脚本需要授权。请在插件页查看并批准后，再运行「全部更新」。',
+        failureBuildBlocked: '安装脚本需要授权。请在插件页查看并批准。',
         failureIncompatible: '目标版本与当前 DSH 不兼容。',
         failureNetwork: '无法访问插件仓库。',
         failureRestore: '更新和恢复旧版本都失败了。请先检查插件管理器状态，再重试。',
@@ -134,7 +134,7 @@ window.__ModuleLoader__.load({
         statusCancelled: 'キャンセル済み',
         statusError: '更新に失敗しました',
         restartRequired: '適用するには再起動が必要です。',
-        failureBuildBlocked: 'インストールスクリプトの承認が必要です。Plugins ページで確認・承認してから、Update all を再実行してください。',
+        failureBuildBlocked: 'インストールスクリプトの承認が必要です。Plugins ページで確認・承認してください。',
         failureIncompatible: '対象バージョンはこの DSH と互換性がありません。',
         failureNetwork: 'パッケージレジストリに接続できませんでした。',
         failureRestore: '更新と旧バージョンへの復元の両方に失敗しました。再試行前にプラグインマネージャーを確認してください。',
@@ -336,7 +336,7 @@ window.__ModuleLoader__.load({
         if (next.check !== null && typeof next.check === 'object' && Array.isArray(next.check.entries)) setCheck(next.check)
         else if (next.phase === 'checked' && next.check !== null && typeof next.check === 'object') setCheck(next.check)
         if (next.phase === 'checking' || next.phase === 'updating') setBusy(true)
-        else if (next.phase === 'done' || next.phase === 'failed' || next.phase === 'checked') setBusy(false)
+        else setBusy(false)
       }, [])
 
       const poll = useCallback(async function pollOnce() {
@@ -452,16 +452,20 @@ window.__ModuleLoader__.load({
       const checkedAt = formatTime(check?.checkedAt)
       const alertText = error
         ?? (state.phase === 'failed' && state.reason !== dismissedFailure && typeof state.reason === 'string' ? state.reason : null)
-        ?? (state.phase === 'done' && typeof state.checkRefreshError === 'string' ? t('refreshAfterUpdateFailed') : null)
+        ?? (state.phase === 'done' && typeof state.checkRefreshError === 'string'
+          && dismissedFailure !== `refresh:${state.checkRefreshError}` ? t('refreshAfterUpdateFailed') : null)
 
       const dismissAlert = useCallback(() => {
         setError(null)
         if (state.phase === 'failed') setDismissedFailure(state.reason ?? null)
-      }, [state.phase, state.reason])
+        else if (state.phase === 'done' && typeof state.checkRefreshError === 'string') {
+          setDismissedFailure(`refresh:${state.checkRefreshError}`)
+        }
+      }, [state.phase, state.reason, state.checkRefreshError])
 
       const resultReasonText = useCallback((result) => {
         if (result.restoreFailed) return t('failureRestore')
-        if (result.failureKind === 'build-blocked') return t('failureBuildBlocked')
+        if (result.failureKind === 'build-blocked') return `${t('failureBuildBlocked')} ${t('buildApprovalNext')}`
         if (result.reason === 'incompatible-version') return t('failureIncompatible')
         if (result.failureKind === 'network' || result.failureKind === 'timeout') return t('failureNetwork')
         return typeof result.reason === 'string' && result.reason !== '' ? result.reason : undefined
